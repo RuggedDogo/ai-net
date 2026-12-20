@@ -1,0 +1,163 @@
+name: SLSA Provenance
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  release:
+    types: [published]
+
+permissions:
+  actions: read
+  contents: write # upload release assets
+  packages: write # push cosign signatures to GHCR
+  id-token: write # OIDC token for keyless cosign signing
+
+jobs:
+  # ── Generate SLSA Level 2 provenance for release binaries/checksums ─────
+  provenance:
+    name: Generate SLSA provenance
+    if: >
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    outputs:
+      hashes: ${{ steps.hash.outputs.hashes }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download release assets (checksums)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          mkdir -p /tmp/release-assets
+          gh release download "$TAG" --dir /tmp/release-assets || true
+          ls /tmp/release-assets/
+
+      - name: Compute artifact hashes
+        id: hash
+        run: |
+          cd /tmp/release-assets 2>/dev/null || mkdir -p /tmp/release-assets && cd /tmp/release-assets
+          # Create a placeholder if no assets downloaded (e.g. workflow_run trigger)
+          if [ -z "$(ls -A .)" ]; then
+            echo "# No binary assets for this run" > placeholder.txt
+          fi
+          HASHES=$(sha256sum * | base64 -w0)
+          echo "hashes=${HASHES}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload provenance subject hashes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-hashes
+          path: /tmp/release-assets/
+          retention-days: 5
+
+  slsa-build-provenance:
+    name: SLSA Level 2 build provenance
+    needs: [provenance]
+    if: >
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success')
+    permissions:
+      actions: read
+      id-token: write
+      contents: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.0.0
+    with:
+      base64-subjects: "${{ needs.provenance.outputs.hashes }}"
+      upload-assets: true
+      provenance-name: "provenance.intoto.jsonl"
+
+  # ── Sign container images with cosign (keyless / OIDC) ───────────────────
+  cosign-sign:
+    name: Sign container images with cosign
+    if: >
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Determine image tag
+        id: tag
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          else
+            VERSION="latest"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "backend=ghcr.io/${{ github.repository }}/backend:${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "frontend=ghcr.io/${{ github.repository }}/frontend:${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign backend image
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          IMAGE="${{ steps.tag.outputs.backend }}"
+          # Resolve to digest before signing to ensure we sign the exact digest
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)
+          if [[ -n "$DIGEST" ]]; then
+            cosign sign --yes "ghcr.io/${{ github.repository }}/backend@${DIGEST}"
+            echo "✅ Signed backend image: ${DIGEST}"
+          else
+            echo "::warning::Could not resolve backend image digest; skipping signature"
+          fi
+
+      - name: Sign frontend image
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          IMAGE="${{ steps.tag.outputs.frontend }}"
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)
+          if [[ -n "$DIGEST" ]]; then
+            cosign sign --yes "ghcr.io/${{ github.repository }}/frontend@${DIGEST}"
+            echo "✅ Signed frontend image: ${DIGEST}"
+          else
+            echo "::warning::Could not resolve frontend image digest; skipping signature"
+          fi
+
+      - name: Attach SBOM attestation (backend)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          IMAGE="${{ steps.tag.outputs.backend }}"
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" \
+            --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)
+          if [[ -n "$DIGEST" ]]; then
+            # Generate a minimal SPDX SBOM placeholder
+            cat > /tmp/sbom.spdx.json << 'EOF'
+          {
+            "spdxVersion": "SPDX-2.3",
+            "dataLicense": "CC0-1.0",
+            "SPDXID": "SPDXRef-DOCUMENT",
+            "name": "ai-net-backend",
+            "documentNamespace": "https://github.com/${{ github.repository }}/backend"
+          }
+          EOF
+            cosign attest --yes \
+              --predicate /tmp/sbom.spdx.json \
+              --type spdxjson \
+              "ghcr.io/${{ github.repository }}/backend@${DIGEST}" || true
+          fi

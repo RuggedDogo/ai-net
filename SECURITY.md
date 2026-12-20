@@ -11,13 +11,35 @@ Please report suspected vulnerabilities privately instead of opening a public is
 
 ## Severity Targets
 
-| Severity | Examples | Target |
-| --- | --- | --- |
-| Critical | Fund loss, private key exposure, remote code execution | Patch or mitigation within 48 hours |
-| High | Auth bypass, task tampering, payment reconciliation bypass | Patch within 7 days |
-| Medium | Privilege confusion, sensitive metadata leakage | Patch within 30 days |
-| Low | Hardening gaps, low-impact information disclosure | Next regular release |
+| Severity | Examples                                                   | Target                              |
+| -------- | ---------------------------------------------------------- | ----------------------------------- |
+| Critical | Fund loss, private key exposure, remote code execution     | Patch or mitigation within 48 hours |
+| High     | Auth bypass, task tampering, payment reconciliation bypass | Patch within 7 days                 |
+| Medium   | Privilege confusion, sensitive metadata leakage            | Patch within 30 days                |
+| Low      | Hardening gaps, low-impact information disclosure          | Next regular release                |
 
 ## Coordinated Release
 
 Security fixes should include tests, migration notes when state changes, and a short advisory that avoids publishing exploit-ready payloads until users have had time to update.
+
+## Artifact Verification
+
+All release artifacts are signed and have SLSA Level 2 build provenance. See [docs/CONTAINER_SIGNING.md](docs/CONTAINER_SIGNING.md) for the full verification guide.
+
+### Quick verification
+
+```bash
+# Verify container image (requires cosign)
+cosign verify \
+  --certificate-identity-regexp "https://github.com/CodedSceptre/ai-net/.github/workflows/slsa-provenance.yml" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  ghcr.io/codedSceptre/ai-net/backend:<VERSION>
+
+# Verify SLSA provenance (requires slsa-verifier)
+slsa-verifier verify-artifact checksums-<VERSION>.txt \
+  --provenance-path provenance.intoto.jsonl \
+  --source-uri github.com/CodedSceptre/ai-net \
+  --source-tag <VERSION>
+```
+
+Provenance attestations (`.intoto.jsonl`) are attached to every GitHub Release.

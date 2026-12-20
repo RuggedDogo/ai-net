@@ -1,0 +1,61 @@
+# monitoring/alertmanager/alertmanager.yml
+# AlertManager configuration for ai-net
+# Mount this file into the AlertManager container at /etc/alertmanager/alertmanager.yml
+
+global:
+  resolve_timeout: 5m
+  slack_api_url: "${SLACK_WEBHOOK_URL}" # Set via environment variable
+
+# Routing tree — all alerts go to Slack by default
+route:
+  group_by: ["alertname", "severity"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: slack-ai-net-alerts
+
+  routes:
+    # Critical alerts get shorter repeat interval
+    - match:
+        severity: critical
+      receiver: slack-ai-net-alerts
+      repeat_interval: 1h
+      continue: false
+
+    # Warning alerts
+    - match:
+        severity: warning
+      receiver: slack-ai-net-alerts
+      repeat_interval: 4h
+      continue: false
+
+receivers:
+  - name: slack-ai-net-alerts
+    slack_configs:
+      - channel: "#ai-net-alerts"
+        send_resolved: true
+        username: "AlertManager"
+        icon_emoji: ":bell:"
+        title: '{{ template "slack.default.title" . }}'
+        text: >-
+          {{ range .Alerts }}
+          *Alert:* {{ .Annotations.summary }}{{ if .Labels.severity }} — `{{ .Labels.severity }}`{{ end }}
+          *Description:* {{ .Annotations.description }}
+          *Runbook:* {{ .Annotations.runbook_url | default "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md" }}
+          *Since:* {{ .StartsAt | since }}
+          {{ end }}
+        actions:
+          - type: button
+            text: "View Runbook"
+            url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md"
+          - type: button
+            text: "View Dashboard"
+            url: '{{ (index .Alerts 0).Annotations.dashboard_url | default "http://localhost:3001" }}'
+
+inhibit_rules:
+  # If a critical alert fires, suppress the corresponding warning
+  - source_match:
+      severity: critical
+    target_match:
+      severity: warning
+    equal: ["alertname"]

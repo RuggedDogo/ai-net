@@ -1,0 +1,121 @@
+# monitoring/alertmanager/rules.yml
+# SLO alert rules for ai-net — loaded by Prometheus and evaluated against
+# AlertManager. These rules target the three SLO breach conditions required
+# by the issue acceptance criteria.
+#
+# Reference: https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md
+
+groups:
+  - name: ai-net-slo
+    interval: 30s
+    rules:
+      # ── SLO 1: HTTP 5xx error rate > 1 % over 5 min ──────────────────────
+      - alert: SLOHttpErrorRateBreach
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          slo: http_error_rate
+        annotations:
+          summary: "SLO breach: HTTP 5xx error rate exceeds 1%"
+          description: >-
+            The HTTP 5xx error rate has exceeded 1% for 5 consecutive minutes.
+            Current value: {{ $value | humanizePercentage }}.
+            SLO target: < 1% over any 5-minute window.
+          runbook_url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md#runbook-slo-http-error-rate"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      - alert: SLOHttpErrorRateCritical
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          slo: http_error_rate
+        annotations:
+          summary: "Critical SLO breach: HTTP 5xx error rate exceeds 5%"
+          description: >-
+            The HTTP 5xx error rate has exceeded 5% for 2 consecutive minutes.
+            Current value: {{ $value | humanizePercentage }}.
+            Immediate investigation required.
+          runbook_url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md#runbook-slo-http-error-rate"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      # ── SLO 2: p99 request latency > 500 ms over 5 min ───────────────────
+      - alert: SLOLatencyP99Breach
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          slo: latency_p99
+        annotations:
+          summary: "SLO breach: p99 HTTP latency exceeds 500 ms"
+          description: >-
+            The 99th percentile HTTP request latency has exceeded 500 ms for 5
+            consecutive minutes. Current value: {{ $value | humanizeDuration }}.
+            SLO target: p99 < 500 ms over any 5-minute window.
+          runbook_url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md#runbook-slo-p99-latency"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      - alert: SLOLatencyP99Critical
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 2.0
+        for: 2m
+        labels:
+          severity: critical
+          slo: latency_p99
+        annotations:
+          summary: "Critical SLO breach: p99 HTTP latency exceeds 2 s"
+          description: >-
+            The 99th percentile HTTP request latency has exceeded 2 seconds for
+            2 consecutive minutes. Current value: {{ $value | humanizeDuration }}.
+            Immediate investigation required.
+          runbook_url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md#runbook-slo-p99-latency"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      # ── SLO 3: Task queue depth > 100 ────────────────────────────────────
+      - alert: SLOTaskQueueDepthBreach
+        expr: ainet_queue_pending > 100
+        for: 5m
+        labels:
+          severity: warning
+          slo: task_queue_depth
+        annotations:
+          summary: "SLO breach: task queue depth exceeds 100"
+          description: >-
+            The task queue has had more than 100 pending jobs for 5 consecutive
+            minutes. Current depth: {{ $value }}.
+            SLO target: queue depth < 100.
+          runbook_url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md#runbook-slo-task-queue-depth"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      - alert: SLOTaskQueueDepthCritical
+        expr: ainet_queue_pending > 500
+        for: 2m
+        labels:
+          severity: critical
+          slo: task_queue_depth
+        annotations:
+          summary: "Critical SLO breach: task queue depth exceeds 500"
+          description: >-
+            The task queue has had more than 500 pending jobs for 2 consecutive
+            minutes. Current depth: {{ $value }}.
+            Immediate investigation required.
+          runbook_url: "https://github.com/RuggedDogo/ai-net/blob/main/docs/MONITORING_GUIDE.md#runbook-slo-task-queue-depth"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"

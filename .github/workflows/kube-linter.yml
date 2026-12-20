@@ -1,0 +1,31 @@
+name: kube-linter
+
+on:
+  pull_request:
+    paths:
+      - "infra/k8s/**"
+  push:
+    branches: [main]
+    paths:
+      - "infra/k8s/**"
+
+jobs:
+  lint:
+    name: Validate Kubernetes manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run kube-linter
+        uses: stackrox/kube-linter-action@v1
+        with:
+          directory: infra/k8s/network-policies
+          config: .kube-linter.yaml
+          format: sarif
+          output-file: kube-linter.sarif
+
+      - name: Upload SARIF results
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: kube-linter.sarif

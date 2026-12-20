@@ -1,0 +1,113 @@
+name: Staging Smoke Tests
+
+on:
+  workflow_run:
+    workflows: ["Staging Deployment"]
+    types: [completed]
+
+permissions:
+  contents: read
+  deployments: write # post Deployment status
+  statuses: write
+
+jobs:
+  smoke-tests:
+    name: Run staging smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # hard cap well under 2 min target for tests themselves
+    if: github.event.workflow_run.conclusion == 'success'
+
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_FRONTEND_URL || 'http://localhost:5173' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      # ── Create GitHub Deployment ─────────────────────────────────────────
+      - name: Create GitHub Deployment
+        id: deployment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data } = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: '${{ github.event.workflow_run.head_sha }}',
+              environment: 'staging',
+              description: 'Staging smoke tests',
+              auto_merge: false,
+              required_contexts: [],
+              transient_environment: false,
+            });
+            core.setOutput('deployment_id', data.id);
+
+      # ── Run smoke tests ──────────────────────────────────────────────────
+      - name: Run smoke test suite
+        id: smoke
+        env:
+          STAGING_URL: ${{ vars.STAGING_BACKEND_URL || 'http://localhost:3000' }}
+        run: |
+          bash staging/smoke-tests.sh 2>&1 | tee /tmp/smoke-output.txt
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      # ── Post Deployment status ───────────────────────────────────────────
+      - name: Mark deployment success
+        if: success() && steps.deployment.outputs.deployment_id != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: ${{ steps.deployment.outputs.deployment_id }},
+              state: 'success',
+              description: 'All smoke tests passed',
+              environment_url: '${{ vars.STAGING_FRONTEND_URL || '' }}',
+            });
+
+      - name: Mark deployment failure
+        if: failure() && steps.deployment.outputs.deployment_id != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: ${{ steps.deployment.outputs.deployment_id }},
+              state: 'failure',
+              description: 'Smoke tests failed — promotion to production blocked',
+            });
+
+      # ── Write step summary ───────────────────────────────────────────────
+      - name: Write summary
+        if: always()
+        run: |
+          {
+            echo "## Staging Smoke Test Results"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Commit | \`${{ github.event.workflow_run.head_sha }}\` |"
+            echo "| Staging URL | ${{ vars.STAGING_BACKEND_URL || 'http://localhost:3000' }} |"
+            echo ""
+            echo "\`\`\`"
+            cat /tmp/smoke-output.txt || true
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ── Gate production promotion ──────────────────────────────────────────────
+  block-production:
+    name: Block production promotion on failure
+    needs: smoke-tests
+    if: always() && needs.smoke-tests.result == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail — smoke tests did not pass
+        run: |
+          echo "::error::Smoke tests failed. Promotion to production is blocked."
+          echo "Check the smoke-tests job for details."
+          exit 1

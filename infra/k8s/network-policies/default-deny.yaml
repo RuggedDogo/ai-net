@@ -1,0 +1,13 @@
+# Default-deny policy for the ai-net namespace.
+# Applied first so that all subsequent NetworkPolicy resources
+# punch explicit holes into this blanket restriction.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: ai-net
+spec:
+  podSelector: {} # matches every pod in the namespace
+  policyTypes:
+    - Ingress
+    - Egress
